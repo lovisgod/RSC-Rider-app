@@ -1,9 +1,16 @@
+import 'package:rsc_rider/features/delivery/domain/entities/rider_location_fix_entity.dart';
+
 abstract interface class RiderLocationRepository {
   Future<void> recordLocation(
     double latitude,
     double longitude, {
     String? masterOrderId,
   });
+
+  /// Returns the rider's last known fix (e.g. from an IoT tracker device)
+  /// for the given order, or null if unavailable for any reason — callers
+  /// treat null as "fall back to phone GPS", not as an error to surface.
+  Future<RiderLocationFixEntity?> getLocation(String orderId);
 }
 
 /// Thrown when the location endpoint responds 429. [retryAfter] is parsed

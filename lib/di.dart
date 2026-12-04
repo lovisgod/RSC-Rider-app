@@ -48,6 +48,7 @@ import 'package:rsc_rider/features/delivery/domain/repositories/rider_location_r
 import 'package:rsc_rider/features/delivery/domain/usecases/complete_delivery_usecase.dart';
 import 'package:rsc_rider/features/delivery/domain/usecases/get_assigned_orders_usecase.dart';
 import 'package:rsc_rider/features/delivery/domain/usecases/get_dispatch_detail_usecase.dart';
+import 'package:rsc_rider/features/delivery/domain/usecases/get_rider_location_usecase.dart';
 import 'package:rsc_rider/features/delivery/domain/usecases/record_rider_location_usecase.dart';
 import 'package:rsc_rider/features/delivery/domain/usecases/reject_order_usecase.dart';
 import 'package:rsc_rider/features/delivery/presentation/cubit/active_orders_cubit.dart';
@@ -153,6 +154,9 @@ Future<void> setupDependencies(
     )
     ..registerLazySingleton<RecordRiderLocationUsecase>(
       () => RecordRiderLocationUsecase(getIt<RiderLocationRepository>()),
+    )
+    ..registerLazySingleton<GetRiderLocationUsecase>(
+      () => GetRiderLocationUsecase(getIt<RiderLocationRepository>()),
     )
     ..registerLazySingleton<LocationBroadcastingService>(
       () => LocationBroadcastingService(

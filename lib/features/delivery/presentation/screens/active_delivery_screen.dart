@@ -15,6 +15,7 @@ import 'package:rsc_rider/core/services/location_service.dart';
 import 'package:rsc_rider/core/services/location_broadcasting_service.dart';
 import 'package:rsc_rider/core/utils/map_style.dart';
 import 'package:rsc_rider/core/utils/map_utils.dart';
+import 'package:rsc_rider/core/utils/rider_location_source_tracker.dart';
 import 'package:rsc_rider/core/utils/rider_marker_icon.dart';
 import 'package:rsc_rider/core/services/routing_service.dart';
 import 'package:rsc_rider/core/services/socket_service.dart';
@@ -22,6 +23,8 @@ import 'package:rsc_rider/core/widgets/app_button.dart';
 import 'package:rsc_rider/core/widgets/app_snackbar.dart';
 import 'package:rsc_rider/features/delivery/domain/entities/assigned_order_entity.dart';
 import 'package:rsc_rider/features/delivery/domain/entities/assigned_outlet_entity.dart';
+import 'package:rsc_rider/features/delivery/domain/entities/rider_location_fix_entity.dart';
+import 'package:rsc_rider/features/delivery/domain/usecases/get_rider_location_usecase.dart';
 import 'package:rsc_rider/features/delivery/presentation/cubit/active_orders_cubit.dart';
 import 'package:rsc_rider/features/delivery/presentation/cubit/active_orders_state.dart';
 import 'package:rsc_rider/features/delivery/presentation/cubit/delivery_cubit.dart';
@@ -68,10 +71,13 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
   final LocationService _locationService = GetIt.instance<LocationService>();
   final RoutingService _routingService = GetIt.instance<RoutingService>();
   final SocketService _socketService = GetIt.instance<SocketService>();
+  final GetRiderLocationUsecase _getRiderLocation =
+      GetIt.instance<GetRiderLocationUsecase>();
 
   StreamSubscription<Position>? _positionSubscription;
   StreamSubscription<ActiveOrdersState>? _activeOrdersSubscription;
   Timer? _routeRefreshTimer;
+  Timer? _sourceWatchdog;
   AnimationController? _riderAnimController;
   List<LatLng> _routePoints = [];
   RouteResult? _routeResult;
@@ -82,6 +88,15 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
   BitmapDescriptor? _riderIcon;
   String? _mapStyle;
   late AssignedOrderEntity _order;
+
+  // Prefers the IoT tracker device's reported fix; falls back to the
+  // phone's own GPS once the device feed goes stale (see
+  // RiderLocationSourceTracker). _TopOverlayBar surfaces whichever is
+  // currently active so the fallback is never silent.
+  final RiderLocationSourceTracker _sourceTracker =
+      RiderLocationSourceTracker();
+  RiderLocationSource _locationSource = RiderLocationSource.phoneGps;
+  RiderLocationFixEntity? _latestDeviceFix;
 
   String get _orderRoom => 'order:${widget.order.orderId}';
 
@@ -96,7 +111,18 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
     unawaited(_loadMapStyle());
     _socketService.subscribeToRoom(_orderRoom);
     _socketService.on('order:status_update', _onOrderStatusUpdate);
+    // TODO(confirm): Event name is a placeholder for the IoT tracker's
+    // continuous feed — confirm the real event with the backend once the
+    // device-location stream is live.
+    _socketService.on('rider:location_update', _onDeviceLocationUpdate);
     debugPrint('[DineOut NG Rider Socket] Tracking order: ${widget.order.orderId}');
+    // Device fixes don't need phone location permission, so this starts
+    // immediately instead of waiting on _requestTrackingPermissionAndStart.
+    unawaited(_fetchInitialDeviceLocation());
+    _sourceWatchdog = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _reevaluateSource(),
+    );
     // Mirrors the home screen's live-update behaviour: ActiveOrdersCubit is
     // the single source of truth for this order's status, refreshed by
     // _onOrderStatusUpdate below — so the pickup cards/header update here
@@ -233,6 +259,56 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
     }
   }
 
+  Future<void> _fetchInitialDeviceLocation() async {
+    final fix = await _getRiderLocation(widget.order.orderId);
+    if (fix != null) _applyDeviceFix(fix);
+  }
+
+  void _onDeviceLocationUpdate(dynamic data) {
+    try {
+      final payload = data as Map<String, dynamic>;
+      final masterOrderId = payload['masterOrderId'] as String?;
+      if (masterOrderId != null && masterOrderId != widget.order.orderId) {
+        return;
+      }
+      _applyDeviceFix(
+        RiderLocationFixEntity(
+          riderId: payload['riderId'] as String? ?? '',
+          masterOrderId: masterOrderId ?? widget.order.orderId,
+          latitude: (payload['latitude'] as num).toDouble(),
+          longitude: (payload['longitude'] as num).toDouble(),
+          recordedAt: DateTime.parse(payload['recordedAt'] as String),
+          etaMinutes: (payload['etaMinutes'] as num?)?.toInt(),
+          distanceKm: (payload['distanceKm'] as num?)?.toDouble(),
+          etaProvider: payload['etaProvider'] as String?,
+        ),
+      );
+    } catch (e) {
+      debugPrint(
+        '[DineOut NG Rider Socket] Error handling rider location update: $e',
+      );
+    }
+  }
+
+  void _applyDeviceFix(RiderLocationFixEntity fix) {
+    if (!mounted) return;
+    _sourceTracker.recordDeviceFix(fix.recordedAt);
+    setState(() {
+      _locationSource = RiderLocationSource.device;
+      _latestDeviceFix = fix;
+    });
+    _animateRiderTo(LatLng(fix.latitude, fix.longitude));
+  }
+
+  void _reevaluateSource() {
+    if (!mounted) return;
+    final resolved = _sourceTracker.resolve(DateTime.now());
+    if (resolved != _locationSource) {
+      setState(() => _locationSource = resolved);
+      debugPrint('[RiderLocation] Source switched to ${resolved.name}');
+    }
+  }
+
   Future<void> _initRouteAndTracking() async {
     try {
       final position = await _locationService.getCurrentPosition();
@@ -247,6 +323,9 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
 
     _positionSubscription = _locationService.positionStream.listen((position) {
       if (!mounted) return;
+      // The device feed takes priority — phone GPS only moves the marker
+      // once that feed has gone stale (see RiderLocationSourceTracker).
+      if (_locationSource != RiderLocationSource.phoneGps) return;
       _animateRiderTo(LatLng(position.latitude, position.longitude));
     });
 
@@ -336,8 +415,10 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
     _positionSubscription?.cancel();
     _activeOrdersSubscription?.cancel();
     _routeRefreshTimer?.cancel();
+    _sourceWatchdog?.cancel();
     _riderAnimController?.dispose();
     _socketService.off('order:status_update', _onOrderStatusUpdate);
+    _socketService.off('rider:location_update', _onDeviceLocationUpdate);
     _socketService.unsubscribeFromRoom(_orderRoom);
     _mapController?.dispose();
     super.dispose();
@@ -417,11 +498,15 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
                 order: _order,
                 onBack: _confirmLeave,
                 onCenter: _centerOnRider,
+                locationSource: _locationSource,
               ),
               _BottomDeliveryPanel(
                 order: _order,
                 routeResult: _routeResult,
                 routeStale: _routeStale,
+                deviceFix: _locationSource == RiderLocationSource.device
+                    ? _latestDeviceFix
+                    : null,
               ),
             ],
           ),
@@ -526,11 +611,13 @@ class _TopOverlayBar extends StatelessWidget {
     required this.order,
     required this.onBack,
     required this.onCenter,
+    required this.locationSource,
   });
 
   final AssignedOrderEntity order;
   final VoidCallback onBack;
   final VoidCallback onCenter;
+  final RiderLocationSource locationSource;
 
   @override
   Widget build(BuildContext context) => Positioned(
@@ -574,6 +661,8 @@ class _TopOverlayBar extends StatelessWidget {
                             color: AppColors.textOnDark,
                           ),
                         ),
+                        const SizedBox(height: AppSpacing.xs),
+                        _LocationSourceBadge(source: locationSource),
                       ],
                     ),
                   ),
@@ -589,16 +678,50 @@ class _TopOverlayBar extends StatelessWidget {
       );
 }
 
+class _LocationSourceBadge extends StatelessWidget {
+  const _LocationSourceBadge({required this.source});
+
+  final RiderLocationSource source;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDevice = source == RiderLocationSource.device;
+    final color = isDevice ? AppColors.success : AppColors.warning;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 6,
+          height: 6,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: AppSpacing.xs),
+        Text(
+          isDevice
+              ? AppStrings.trackingViaDevice
+              : AppStrings.trackingViaPhoneGps,
+          style: AppTextStyles.labelSmall.copyWith(color: color),
+        ),
+      ],
+    );
+  }
+}
+
 class _BottomDeliveryPanel extends StatelessWidget {
   const _BottomDeliveryPanel({
     required this.order,
     required this.routeResult,
     required this.routeStale,
+    this.deviceFix,
   });
 
   final AssignedOrderEntity order;
   final RouteResult? routeResult;
   final bool routeStale;
+  // Backend/OSRM-calculated ETA from the IoT tracker feed — preferred over
+  // the client-side Google Directions estimate when the device is the
+  // active location source.
+  final RiderLocationFixEntity? deviceFix;
 
   @override
   Widget build(BuildContext context) => Positioned(
@@ -666,7 +789,16 @@ class _BottomDeliveryPanel extends StatelessWidget {
                   '📍 ${order.deliveryAddress}',
                   style: AppTextStyles.bodyMedium,
                 ),
-                if (routeResult != null) ...[
+                if (deviceFix?.etaMinutes != null &&
+                    deviceFix?.distanceKm != null) ...[
+                  const SizedBox(height: AppSpacing.xs),
+                  Text(
+                    '~${deviceFix!.distanceKm!.toStringAsFixed(1)}km · ~${deviceFix!.etaMinutes} mins',
+                    style: AppTextStyles.bodySmall.copyWith(
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ] else if (routeResult != null) ...[
                   const SizedBox(height: AppSpacing.xs),
                   Text(
                     '~${routeResult!.displayDistance} · ~${routeResult!.displayDuration}',

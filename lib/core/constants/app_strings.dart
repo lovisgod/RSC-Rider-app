@@ -101,6 +101,8 @@ abstract final class AppStrings {
   static const String orderCancelledAlert =
       '⚠️ This order has been cancelled';
   static const String routeMayBeOutdated = 'Route may be outdated — reconnecting…';
+  static const String trackingViaDevice = 'Tracking via device';
+  static const String trackingViaPhoneGps = 'Tracking via phone GPS';
 
   // Assigned orders
   static const String assignedOrders = 'assigned order(s)';

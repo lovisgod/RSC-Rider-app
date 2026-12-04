@@ -2,7 +2,9 @@ import 'package:dio/dio.dart';
 import 'package:rsc_rider/core/constants/api_endpoints.dart';
 import 'package:rsc_rider/core/network/dio_client.dart';
 import 'package:rsc_rider/core/utils/logger.dart';
+import 'package:rsc_rider/features/delivery/data/models/rider_location_fix_model.dart';
 import 'package:rsc_rider/features/delivery/data/models/rider_location_request_model.dart';
+import 'package:rsc_rider/features/delivery/domain/entities/rider_location_fix_entity.dart';
 import 'package:rsc_rider/features/delivery/domain/repositories/rider_location_repository.dart';
 
 class RiderLocationRepositoryImpl implements RiderLocationRepository {
@@ -45,6 +47,31 @@ class RiderLocationRepositoryImpl implements RiderLocationRepository {
         default:
           throw const LocationTransientException();
       }
+    }
+  }
+
+  @override
+  Future<RiderLocationFixEntity?> getLocation(String orderId) async {
+    try {
+      final response = await _client.dio.get<Map<String, dynamic>>(
+        ApiEndpoints.riderLocation(orderId),
+      );
+      final data = response.data;
+      if (data == null) return null;
+      return RiderLocationFixModel.fromJson(data).toEntity();
+    } on DioException catch (e) {
+      // DioException's own message/toString() is Dio's generic
+      // "status code X means Y" boilerplate, not the backend's actual
+      // response body (LogInterceptor also has responseBody: false) — log
+      // the raw body explicitly so a 404/4xx here is actually diagnosable.
+      appLogger.w(
+        '[RiderLocation] Failed to fetch device fix '
+        '(status ${e.response?.statusCode}): ${e.response?.data}',
+      );
+      return null;
+    } catch (e) {
+      appLogger.w('[RiderLocation] Failed to parse device fix.', error: e);
+      return null;
     }
   }
 
