@@ -16,11 +16,10 @@ abstract final class ApiEndpoints {
   static const String toggleAvailability = '/rider/availability';
   static const String earnings = '/rider/earnings';
   static const String documents = '/rider/documents';
-  static const String recordRiderLocation = '/riders/locations';
-  static String riderLocation(String orderId) =>
-      '/orders/$orderId/rider-location';
-  static String riderLocationStream(String orderId) =>
-      '/orders/$orderId/rider-location/stream';
+  // Rider-scoped (not per-order) — each SSE event carries its own
+  // masterOrderId, so callers filter client-side for the order they care
+  // about.
+  static const String riderLocationStream = '/riders/me/location/stream';
   // PATCH { "isAvailable": bool } — base URL already carries /api/v1.
   static const String riderAvailability = '/riders/me/availability';
 

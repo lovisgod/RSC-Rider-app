@@ -13,8 +13,6 @@ import 'package:rsc_rider/core/network/socket_client.dart';
 import 'package:rsc_rider/core/router/app_router.dart';
 import 'package:rsc_rider/core/router/route_guards.dart';
 import 'package:rsc_rider/core/services/deep_link_service.dart';
-import 'package:rsc_rider/core/services/location_broadcasting_service.dart';
-import 'package:rsc_rider/core/services/location_service.dart';
 import 'package:rsc_rider/core/services/notification_service.dart';
 import 'package:rsc_rider/core/services/routing_service.dart';
 import 'package:rsc_rider/core/services/socket_event_handler.dart';
@@ -48,8 +46,8 @@ import 'package:rsc_rider/features/delivery/domain/repositories/rider_location_r
 import 'package:rsc_rider/features/delivery/domain/usecases/complete_delivery_usecase.dart';
 import 'package:rsc_rider/features/delivery/domain/usecases/get_assigned_orders_usecase.dart';
 import 'package:rsc_rider/features/delivery/domain/usecases/get_dispatch_detail_usecase.dart';
-import 'package:rsc_rider/features/delivery/domain/usecases/record_rider_location_usecase.dart';
 import 'package:rsc_rider/features/delivery/domain/usecases/reject_order_usecase.dart';
+import 'package:rsc_rider/features/delivery/domain/usecases/stream_rider_location_usecase.dart';
 import 'package:rsc_rider/features/delivery/presentation/cubit/active_orders_cubit.dart';
 import 'package:rsc_rider/features/delivery/presentation/cubit/delivery_cubit.dart';
 import 'package:rsc_rider/features/history/data/repositories/delivery_history_repository_impl.dart';
@@ -142,7 +140,6 @@ Future<void> setupDependencies(
     );
   }
   getIt
-    ..registerSingleton<LocationService>(LocationService())
     ..registerSingleton<DeepLinkService>(DeepLinkService())
     ..registerSingleton<RoutingService>(RoutingService())
     ..registerSingleton<SocketService>(SocketService(getIt<AppConfig>()));
@@ -151,16 +148,8 @@ Future<void> setupDependencies(
     ..registerLazySingleton<RiderLocationRepository>(
       () => RiderLocationRepositoryImpl(getIt<DioClient>()),
     )
-    ..registerLazySingleton<RecordRiderLocationUsecase>(
-      () => RecordRiderLocationUsecase(getIt<RiderLocationRepository>()),
-    )
-    ..registerLazySingleton<LocationBroadcastingService>(
-      () => LocationBroadcastingService(
-        getIt<RecordRiderLocationUsecase>(),
-        getIt<LocationService>(),
-        onOrderNotAssigned: () =>
-            getIt<ActiveOrdersCubit>().silentReloadAssignedOrders(),
-      ),
+    ..registerLazySingleton<StreamRiderLocationUsecase>(
+      () => StreamRiderLocationUsecase(getIt<RiderLocationRepository>()),
     );
 
   // ── Features ───────────────────────────────────────────────────────────────
@@ -221,8 +210,6 @@ void _registerDashboard() {
     ..registerFactory<DashboardBloc>(
       () => DashboardBloc(
         localStorage: getIt<LocalStorage>(),
-        locationService: getIt<LocationService>(),
-        locationBroadcastingService: getIt<LocationBroadcastingService>(),
         getRiderProfile: getIt<GetRiderProfileUsecase>(),
         setAvailability: getIt<SetAvailabilityUseCase>(),
         // Resolved lazily at bloc creation — _registerDelivery has run by then.
@@ -299,13 +286,11 @@ void _registerDelivery() {
         getIt<GetAssignedOrdersUsecase>(),
         getIt<RejectOrderUsecase>(),
         getIt<GetDispatchDetailUsecase>(),
-        getIt<LocationBroadcastingService>(),
       ),
     )
     ..registerFactory<DeliveryCubit>(
       () => DeliveryCubit(
         completeDelivery: getIt<CompleteDeliveryUsecase>(),
-        locationBroadcastingService: getIt<LocationBroadcastingService>(),
         activeOrdersCubit: getIt<ActiveOrdersCubit>(),
       ),
     )

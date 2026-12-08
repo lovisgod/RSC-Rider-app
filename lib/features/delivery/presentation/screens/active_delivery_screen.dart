@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:geolocator/geolocator.dart';
 import 'package:get_it/get_it.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
@@ -11,10 +10,9 @@ import 'package:rsc_rider/core/constants/app_spacing.dart';
 import 'package:rsc_rider/core/constants/app_strings.dart';
 import 'package:rsc_rider/core/constants/app_text_styles.dart';
 import 'package:rsc_rider/core/models/route_result.dart';
-import 'package:rsc_rider/core/services/location_service.dart';
-import 'package:rsc_rider/core/services/location_broadcasting_service.dart';
 import 'package:rsc_rider/core/utils/map_style.dart';
 import 'package:rsc_rider/core/utils/map_utils.dart';
+import 'package:rsc_rider/core/utils/tracker_signal_monitor.dart';
 import 'package:rsc_rider/core/utils/rider_marker_icon.dart';
 import 'package:rsc_rider/core/services/routing_service.dart';
 import 'package:rsc_rider/core/services/socket_service.dart';
@@ -22,6 +20,8 @@ import 'package:rsc_rider/core/widgets/app_button.dart';
 import 'package:rsc_rider/core/widgets/app_snackbar.dart';
 import 'package:rsc_rider/features/delivery/domain/entities/assigned_order_entity.dart';
 import 'package:rsc_rider/features/delivery/domain/entities/assigned_outlet_entity.dart';
+import 'package:rsc_rider/features/delivery/domain/entities/rider_location_fix_entity.dart';
+import 'package:rsc_rider/features/delivery/domain/usecases/stream_rider_location_usecase.dart';
 import 'package:rsc_rider/features/delivery/presentation/cubit/active_orders_cubit.dart';
 import 'package:rsc_rider/features/delivery/presentation/cubit/active_orders_state.dart';
 import 'package:rsc_rider/features/delivery/presentation/cubit/delivery_cubit.dart';
@@ -65,13 +65,15 @@ class _ActiveDeliveryView extends StatefulWidget {
 class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
     with SingleTickerProviderStateMixin {
   GoogleMapController? _mapController;
-  final LocationService _locationService = GetIt.instance<LocationService>();
   final RoutingService _routingService = GetIt.instance<RoutingService>();
   final SocketService _socketService = GetIt.instance<SocketService>();
+  final StreamRiderLocationUsecase _streamRiderLocation =
+      GetIt.instance<StreamRiderLocationUsecase>();
 
-  StreamSubscription<Position>? _positionSubscription;
   StreamSubscription<ActiveOrdersState>? _activeOrdersSubscription;
+  StreamSubscription<RiderLocationFixEntity>? _deviceLocationSubscription;
   Timer? _routeRefreshTimer;
+  Timer? _signalWatchdog;
   AnimationController? _riderAnimController;
   List<LatLng> _routePoints = [];
   RouteResult? _routeResult;
@@ -83,7 +85,20 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
   String? _mapStyle;
   late AssignedOrderEntity _order;
 
+  // The IoT tracker is the only source of the rider's position — the
+  // phone's own GPS is never read. _TopOverlayBar surfaces the feed's health
+  // so a missing or dropped signal is never mistaken for a stationary rider.
+  final TrackerSignalMonitor _signalMonitor = TrackerSignalMonitor();
+  TrackerSignal _trackerSignal = TrackerSignal.waiting;
+  RiderLocationFixEntity? _latestDeviceFix;
+  // Surfaced next to _TrackerSignalBadge so a dropped connection to the
+  // IoT tracker's SSE feed is visible on-screen, not just in the console.
+  bool _streamReconnecting = false;
+
   String get _orderRoom => 'order:${widget.order.orderId}';
+
+  bool get _isOutForDelivery =>
+      _order.status.toUpperCase() == 'OUT_FOR_DELIVERY';
 
   LatLng get _destination =>
       LatLng(_order.deliveryLatitude, _order.deliveryLongitude);
@@ -96,7 +111,22 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
     unawaited(_loadMapStyle());
     _socketService.subscribeToRoom(_orderRoom);
     _socketService.on('order:status_update', _onOrderStatusUpdate);
-    debugPrint('[DineOut NG Rider Socket] Tracking order: ${widget.order.orderId}');
+    debugPrint(
+      '[DineOut NG Rider Socket] Tracking order: ${widget.order.orderId}',
+    );
+    // The tracker only reports while the order is out for delivery.
+    if (_isOutForDelivery) _startDeviceLocationStream();
+    _signalWatchdog = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _reevaluateSignal(),
+    );
+    // Directions are re-fetched periodically so the polyline keeps following
+    // the rider instead of staying frozen at the first route drawn. A no-op
+    // until the first tracker fix gives the route a starting point.
+    _routeRefreshTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => _refreshRoute(),
+    );
     // Mirrors the home screen's live-update behaviour: ActiveOrdersCubit is
     // the single source of truth for this order's status, refreshed by
     // _onOrderStatusUpdate below — so the pickup cards/header update here
@@ -104,83 +134,18 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
     _activeOrdersSubscription =
         GetIt.instance<ActiveOrdersCubit>().stream.listen((state) {
       final updated = state.activeDeliveryOrder;
-      if (mounted && updated != null && updated.orderId == widget.order.orderId) {
+      if (mounted &&
+          updated != null &&
+          updated.orderId == widget.order.orderId) {
+        final wasOutForDelivery = _isOutForDelivery;
         setState(() => _order = updated);
+        if (_isOutForDelivery && !wasOutForDelivery) {
+          _startDeviceLocationStream();
+        } else if (!_isOutForDelivery && wasOutForDelivery) {
+          _stopDeviceLocationStream();
+        }
       }
     });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_requestTrackingPermissionAndStart());
-    });
-  }
-
-  Future<void> _requestTrackingPermissionAndStart() async {
-    final accepted = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Location for delivery progress'),
-        content: const Text(
-          'Your location is used during this active delivery to update delivery '
-          'progress for the customer. It is not shared when you are not '
-          'delivering.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Not now'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Continue'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || accepted != true) return;
-
-    final permission = await _locationService.checkAndRequestPermission();
-    if (!mounted) return;
-    if (permission != LocationPermissionStatus.granted &&
-        permission != LocationPermissionStatus.grantedWhileInUse) {
-      final isAppSettings = permission == LocationPermissionStatus.deniedForever;
-      final isLocationSettings =
-          permission == LocationPermissionStatus.serviceDisabled;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            isAppSettings
-                ? 'Allow location access in Settings to share delivery progress.'
-                : isLocationSettings
-                    ? 'Turn on location services to share delivery progress.'
-                    : 'Location is unavailable. Delivery tracking will not update.',
-          ),
-          action: isAppSettings || isLocationSettings
-              ? SnackBarAction(
-                  label: 'Settings',
-                  onPressed: () {
-                    if (isAppSettings) {
-                      _locationService.openAppSettings();
-                    } else {
-                      _locationService.openSettings();
-                    }
-                  },
-                )
-              : null,
-        ),
-      );
-      return;
-    }
-    if (permission == LocationPermissionStatus.grantedWhileInUse) {
-      AppSnackbar.showWarning(
-        context,
-        'Background updates may pause because location is allowed only while the app is open.',
-      );
-    }
-
-    // TODO(confirm): Verify this screen's order state matches the backend's
-    // definition of an active delivery before enabling location updates.
-    GetIt.instance<LocationBroadcastingService>()
-        .updateMasterOrderId(widget.order.orderId);
-    await _initRouteAndTracking();
   }
 
   void _onOrderStatusUpdate(dynamic data) {
@@ -197,7 +162,6 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
       final status = (payload['status'] as String?)?.toUpperCase();
 
       if (status == 'CANCELLED') {
-        GetIt.instance<LocationBroadcastingService>().stopBroadcasting();
         GetIt.instance<ActiveOrdersCubit>().clearActiveDelivery();
         if (mounted) {
           AppSnackbar.showError(context, AppStrings.orderCancelledAlert);
@@ -210,7 +174,6 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
           'dashboard',
         );
       } else if (status == 'DELIVERED') {
-        GetIt.instance<LocationBroadcastingService>().stopBroadcasting();
         GetIt.instance<ActiveOrdersCubit>().clearActiveDelivery();
         // Should not happen mid-delivery, but handle gracefully.
         debugPrint(
@@ -222,7 +185,9 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
         // OUT_FOR_DELIVERY, etc. — refresh so the pickup cards and header
         // reflect it immediately instead of only after the rider reopens
         // this screen.
-        unawaited(GetIt.instance<ActiveOrdersCubit>().refreshActiveDeliveryOrder());
+        unawaited(
+          GetIt.instance<ActiveOrdersCubit>().refreshActiveDeliveryOrder(),
+        );
         debugPrint(
           '[DineOut NG Rider Socket] Refreshing active delivery order for '
           'status: $status',
@@ -233,29 +198,63 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
     }
   }
 
-  Future<void> _initRouteAndTracking() async {
-    try {
-      final position = await _locationService.getCurrentPosition();
-      if (!mounted) return;
-      final riderPoint = LatLng(position.latitude, position.longitude);
-      setState(() => _riderPosition = riderPoint);
-      await _fetchRoute(riderPoint);
-      _fitMapToRoute();
-    } catch (_) {
-      // Rider position unavailable — map still renders without a route.
-    }
-
-    _positionSubscription = _locationService.positionStream.listen((position) {
-      if (!mounted) return;
-      _animateRiderTo(LatLng(position.latitude, position.longitude));
-    });
-
-    // Directions are re-fetched periodically so the polyline keeps following
-    // the rider instead of staying frozen at the route drawn on screen-open.
-    _routeRefreshTimer = Timer.periodic(
-      const Duration(seconds: 30),
-      (_) => _refreshRoute(),
+  // Opens the SSE connection to the IoT tracker's live feed. Safe to call
+  // repeatedly — an existing subscription is cancelled first so the order
+  // status flapping in and out of OUT_FOR_DELIVERY never stacks listeners.
+  void _startDeviceLocationStream() {
+    _deviceLocationSubscription?.cancel();
+    debugPrint(
+      '[RiderLocationStream] Starting for order ${widget.order.orderId}',
     );
+    _deviceLocationSubscription = _streamRiderLocation(
+      widget.order.orderId,
+      onConnectionStatusChanged: (isReconnecting) {
+        if (mounted) setState(() => _streamReconnecting = isReconnecting);
+      },
+    ).listen(_applyDeviceFix);
+  }
+
+  void _stopDeviceLocationStream() {
+    debugPrint(
+      '[RiderLocationStream] Stopping for order ${widget.order.orderId}',
+    );
+    _deviceLocationSubscription?.cancel();
+    _deviceLocationSubscription = null;
+    _signalMonitor.reset();
+    if (mounted) {
+      setState(() {
+        _streamReconnecting = false;
+        _trackerSignal = TrackerSignal.waiting;
+      });
+    }
+  }
+
+  void _applyDeviceFix(RiderLocationFixEntity fix) {
+    if (!mounted) return;
+    _signalMonitor.recordFix(fix.recordedAt);
+    final isFirstFix = _riderPosition == null;
+    final point = LatLng(fix.latitude, fix.longitude);
+    setState(() {
+      _trackerSignal = _signalMonitor.resolve(DateTime.now());
+      _latestDeviceFix = fix;
+    });
+    _animateRiderTo(point);
+    // The first fix is the first time the route has a starting point.
+    if (isFirstFix) unawaited(_drawInitialRoute(point));
+  }
+
+  Future<void> _drawInitialRoute(LatLng from) async {
+    await _fetchRoute(from);
+    _fitMapToRoute();
+  }
+
+  void _reevaluateSignal() {
+    if (!mounted || _deviceLocationSubscription == null) return;
+    final resolved = _signalMonitor.resolve(DateTime.now());
+    if (resolved != _trackerSignal) {
+      setState(() => _trackerSignal = resolved);
+      debugPrint('[RiderLocation] Tracker signal: ${resolved.name}');
+    }
   }
 
   Future<void> _fetchRoute(LatLng from) async {
@@ -291,7 +290,7 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
     _isRefreshingRoute = false;
   }
 
-  // Glides the marker between GPS fixes instead of snapping, and rotates it
+  // Glides the marker between tracker fixes instead of snapping, and rotates it
   // to face the direction of travel.
   void _animateRiderTo(LatLng next) {
     final start = _riderPosition;
@@ -333,9 +332,10 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
 
   @override
   void dispose() {
-    _positionSubscription?.cancel();
     _activeOrdersSubscription?.cancel();
+    _deviceLocationSubscription?.cancel();
     _routeRefreshTimer?.cancel();
+    _signalWatchdog?.cancel();
     _riderAnimController?.dispose();
     _socketService.off('order:status_update', _onOrderStatusUpdate);
     _socketService.unsubscribeFromRoom(_orderRoom);
@@ -387,7 +387,8 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
   }
 
   @override
-  Widget build(BuildContext context) => BlocListener<DeliveryCubit, DeliveryState>(
+  Widget build(BuildContext context) =>
+      BlocListener<DeliveryCubit, DeliveryState>(
         // Owns closing the (already-open) DeliveryCodeSheet and showing the
         // success sheet — kept in one place so only one listener ever pops
         // the Navigator for this event.
@@ -417,11 +418,17 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
                 order: _order,
                 onBack: _confirmLeave,
                 onCenter: _centerOnRider,
+                isOutForDelivery: _isOutForDelivery,
+                trackerSignal: _trackerSignal,
+                streamReconnecting: _streamReconnecting,
               ),
               _BottomDeliveryPanel(
                 order: _order,
                 routeResult: _routeResult,
                 routeStale: _routeStale,
+                deviceFix: _trackerSignal == TrackerSignal.live
+                    ? _latestDeviceFix
+                    : null,
               ),
             ],
           ),
@@ -434,8 +441,7 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
             markerId: MarkerId('outlet_${outlet.outletId}'),
             position: LatLng(outlet.pickupLatitude, outlet.pickupLongitude),
             icon: BitmapDescriptor.defaultMarkerWithHue(
-              BitmapDescriptor.hueOrange,
-            ),
+                BitmapDescriptor.hueOrange),
             infoWindow: InfoWindow(
               title: '🏪 ${outlet.outletName}',
               snippet: 'Code: ${outlet.pickupCode}',
@@ -444,9 +450,7 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
         Marker(
           markerId: const MarkerId('destination'),
           position: _destination,
-          icon: BitmapDescriptor.defaultMarkerWithHue(
-            BitmapDescriptor.hueRed,
-          ),
+          icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
           infoWindow: InfoWindow(
             title: '📍 Delivery',
             snippet: _order.deliveryAddress,
@@ -460,9 +464,7 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
             anchor: const Offset(0.5, 0.5),
             flat: true,
             icon: _riderIcon ??
-                BitmapDescriptor.defaultMarkerWithHue(
-                  BitmapDescriptor.hueBlue,
-                ),
+                BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueBlue),
             infoWindow: const InfoWindow(title: '🏍️ You'),
           ),
       };
@@ -491,9 +493,8 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
                   ? AppColors.primary.withValues(alpha: 0.5)
                   : AppColors.primary,
               width: 4,
-              patterns: _routeStale
-                  ? [PatternItem.dash(16), PatternItem.gap(8)]
-                  : [],
+              patterns:
+                  _routeStale ? [PatternItem.dash(16), PatternItem.gap(8)] : [],
             ),
         },
       );
@@ -526,11 +527,20 @@ class _TopOverlayBar extends StatelessWidget {
     required this.order,
     required this.onBack,
     required this.onCenter,
+    required this.isOutForDelivery,
+    required this.trackerSignal,
+    required this.streamReconnecting,
   });
 
   final AssignedOrderEntity order;
   final VoidCallback onBack;
   final VoidCallback onCenter;
+  final bool isOutForDelivery;
+  final TrackerSignal trackerSignal;
+  // True while the SSE connection to the IoT tracker is mid-reconnect —
+  // surfaced here so a dropped connection is visible on-screen, not just in
+  // the debug console.
+  final bool streamReconnecting;
 
   @override
   Widget build(BuildContext context) => Positioned(
@@ -574,6 +584,12 @@ class _TopOverlayBar extends StatelessWidget {
                             color: AppColors.textOnDark,
                           ),
                         ),
+                        const SizedBox(height: AppSpacing.xs),
+                        _TrackerSignalBadge(
+                          isOutForDelivery: isOutForDelivery,
+                          signal: trackerSignal,
+                          streamReconnecting: streamReconnecting,
+                        ),
                       ],
                     ),
                   ),
@@ -589,16 +605,66 @@ class _TopOverlayBar extends StatelessWidget {
       );
 }
 
+class _TrackerSignalBadge extends StatelessWidget {
+  const _TrackerSignalBadge({
+    required this.isOutForDelivery,
+    required this.signal,
+    required this.streamReconnecting,
+  });
+
+  final bool isOutForDelivery;
+  final TrackerSignal signal;
+  final bool streamReconnecting;
+
+  @override
+  Widget build(BuildContext context) {
+    final (label, color) = !isOutForDelivery
+        ? (AppStrings.trackerStartsWhenOutForDelivery, AppColors.neutralGray)
+        : switch (signal) {
+            TrackerSignal.live => (AppStrings.trackerLive, AppColors.success),
+            TrackerSignal.waiting => (
+                AppStrings.trackerWaiting,
+                AppColors.neutralGray,
+              ),
+            TrackerSignal.lost => (AppStrings.trackerLost, AppColors.warning),
+          };
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 6,
+          height: 6,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: AppSpacing.xs),
+        Text(label, style: AppTextStyles.labelSmall.copyWith(color: color)),
+        if (isOutForDelivery && streamReconnecting) ...[
+          const SizedBox(width: AppSpacing.xs),
+          Text(
+            AppStrings.trackerReconnecting,
+            style: AppTextStyles.labelSmall.copyWith(color: AppColors.warning),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
 class _BottomDeliveryPanel extends StatelessWidget {
   const _BottomDeliveryPanel({
     required this.order,
     required this.routeResult,
     required this.routeStale,
+    this.deviceFix,
   });
 
   final AssignedOrderEntity order;
   final RouteResult? routeResult;
   final bool routeStale;
+  // Backend/OSRM-calculated ETA from the IoT tracker feed — preferred over
+  // the client-side Google Directions estimate when the device is the
+  // active location source.
+  final RiderLocationFixEntity? deviceFix;
 
   @override
   Widget build(BuildContext context) => Positioned(
@@ -666,7 +732,16 @@ class _BottomDeliveryPanel extends StatelessWidget {
                   '📍 ${order.deliveryAddress}',
                   style: AppTextStyles.bodyMedium,
                 ),
-                if (routeResult != null) ...[
+                if (deviceFix?.etaMinutes != null &&
+                    deviceFix?.distanceKm != null) ...[
+                  const SizedBox(height: AppSpacing.xs),
+                  Text(
+                    '~${deviceFix!.distanceKm!.toStringAsFixed(1)}km · ~${deviceFix!.etaMinutes} mins',
+                    style: AppTextStyles.bodySmall.copyWith(
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ] else if (routeResult != null) ...[
                   const SizedBox(height: AppSpacing.xs),
                   Text(
                     '~${routeResult!.displayDistance} · ~${routeResult!.displayDuration}',
