@@ -3,8 +3,6 @@ import 'dart:async';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:rsc_rider/core/constants/app_strings.dart';
 import 'package:rsc_rider/core/mock/mock_dashboard.dart';
-import 'package:rsc_rider/core/services/location_broadcasting_service.dart';
-import 'package:rsc_rider/core/services/location_service.dart';
 import 'package:rsc_rider/core/storage/local_storage.dart';
 import 'package:rsc_rider/features/dashboard/domain/usecases/set_availability_use_case.dart';
 import 'package:rsc_rider/features/dashboard/presentation/bloc/dashboard_event.dart';
@@ -15,24 +13,18 @@ import 'package:rsc_rider/features/profile/domain/usecases/get_rider_profile_use
 class DashboardBloc extends Bloc<DashboardEvent, DashboardState> {
   DashboardBloc({
     required this._localStorage,
-    required this._locationService,
-    required this._locationBroadcastingService,
     required this._getRiderProfile,
     required this._setAvailability,
     required this._activeOrdersCubit,
   }) : super(const DashboardInitial()) {
     on<DashboardStarted>(_onStarted);
     on<DashboardAvailabilityToggled>(_onAvailabilityToggled);
-    on<DashboardLocationUpdated>(_onLocationUpdated);
   }
 
   final LocalStorage _localStorage;
-  final LocationService _locationService;
-  final LocationBroadcastingService _locationBroadcastingService;
   final GetRiderProfileUsecase _getRiderProfile;
   final SetAvailabilityUseCase _setAvailability;
   final ActiveOrdersCubit _activeOrdersCubit;
-  StreamSubscription? _positionSubscription;
 
   Future<void> _onStarted(
     DashboardStarted event,
@@ -41,20 +33,50 @@ class DashboardBloc extends Bloc<DashboardEvent, DashboardState> {
     emit(const DashboardLoading());
     try {
       final riderName = await _resolveRiderName();
-      // Every fresh start is offline — an app restart must never silently
-      // mark the rider available; they confirm with the toggle each session.
-      // The API is intentionally NOT called here.
-      await _localStorage.saveOnlineStatus(false);
+      // Restore the rider's last availability choice — like a regular
+      // ride-hailing driver app, it persists across restarts until they
+      // explicitly toggle it, instead of resetting to offline every launch.
+      final wasOnline = await _localStorage.getOnlineStatus();
       emit(
         DashboardLoaded(
           riderName: riderName,
           riderInitials: _initialsOf(riderName),
-          isLoadingLocation: true,
+          isOnline: wasOnline,
+          nearbyKitchens: wasOnline ? MockDashboard.nearbyKitchens : const [],
         ),
       );
-      await _startLocationTracking(emit);
+      if (wasOnline) {
+        await _reconcileAvailabilityOnStartup(emit);
+      }
     } catch (e) {
       emit(DashboardError(e.toString()));
+    }
+  }
+
+  // Re-confirms the restored "online" state with the backend so local and
+  // server state never silently drift (e.g. if the backend expired it while
+  // the app was closed). Runs quietly — a failure here just leaves the
+  // rider showing online locally until their next toggle or app restart.
+  Future<void> _reconcileAvailabilityOnStartup(
+    Emitter<DashboardState> emit,
+  ) async {
+    try {
+      final isAvailable = await _setAvailability(isAvailable: true);
+      await _localStorage.saveOnlineStatus(isAvailable);
+
+      final latest = state;
+      if (latest is! DashboardLoaded) return;
+      emit(
+        latest.copyWith(
+          isOnline: isAvailable,
+          nearbyKitchens: isAvailable ? MockDashboard.nearbyKitchens : const [],
+        ),
+      );
+      if (isAvailable) {
+        unawaited(_activeOrdersCubit.loadAssignedOrders());
+      }
+    } catch (_) {
+      // Offline/flaky network at launch — keep the locally-persisted state.
     }
   }
 
@@ -86,16 +108,9 @@ class DashboardBloc extends Bloc<DashboardEvent, DashboardState> {
       await _localStorage.saveOnlineStatus(isAvailable);
 
       if (isAvailable) {
-        // Being "online" does not start location broadcasting — that only
-        // begins once the rider has an active delivery (see
-        // ActiveOrdersCubit.startDelivery). Seed the assigned-orders list the
-        // moment the rider comes online; socket events keep it fresh from
-        // here (there is no polling loop).
+        // Seed the assigned-orders list the moment the rider comes online;
+        // socket events keep it fresh from here (there is no polling loop).
         unawaited(_activeOrdersCubit.loadAssignedOrders());
-      } else {
-        // Safety net: an active delivery should block going offline, but if
-        // broadcasting is somehow still running, stop it now.
-        _locationBroadcastingService.stopBroadcasting();
       }
 
       final latest = state;
@@ -104,14 +119,12 @@ class DashboardBloc extends Bloc<DashboardEvent, DashboardState> {
         latest.copyWith(
           isOnline: isAvailable,
           isTogglingAvailability: false,
-          nearbyKitchens:
-              isAvailable ? MockDashboard.nearbyKitchens : const [],
+          nearbyKitchens: isAvailable ? MockDashboard.nearbyKitchens : const [],
         ),
       );
     } catch (_) {
       // Revert the optimistic flip; the screen shows availabilityError as a
-      // snackbar. Broadcasting was never touched on this path, so the rider's
-      // previous online/offline behavior is fully intact.
+      // snackbar.
       final latest = state;
       if (latest is! DashboardLoaded) return;
       emit(
@@ -123,57 +136,6 @@ class DashboardBloc extends Bloc<DashboardEvent, DashboardState> {
         ),
       );
     }
-  }
-
-  void _onLocationUpdated(
-    DashboardLocationUpdated event,
-    Emitter<DashboardState> emit,
-  ) {
-    final current = state;
-    if (current is! DashboardLoaded) return;
-
-    emit(
-      current.copyWith(
-        riderLatitude: event.latitude,
-        riderLongitude: event.longitude,
-      ),
-    );
-  }
-
-  Future<void> _startLocationTracking(Emitter<DashboardState> emit) async {
-    final permission = await _locationService.checkAndRequestPermission();
-    final current = state;
-    if (current is! DashboardLoaded) return;
-
-    if (permission != LocationPermissionStatus.granted &&
-        permission != LocationPermissionStatus.grantedWhileInUse) {
-      emit(
-        current.copyWith(
-          isLoadingLocation: false,
-          locationError: 'Location permission denied.',
-        ),
-      );
-      return;
-    }
-
-    final position = await _locationService.getCurrentPosition();
-    final withPosition = current.copyWith(
-      riderLatitude: position.latitude,
-      riderLongitude: position.longitude,
-      isLoadingLocation: false,
-      clearLocationError: true,
-    );
-    emit(withPosition);
-
-    await _positionSubscription?.cancel();
-    _positionSubscription = _locationService.positionStream.listen((position) {
-      add(
-        DashboardLocationUpdated(
-          latitude: position.latitude,
-          longitude: position.longitude,
-        ),
-      );
-    });
   }
 
   // Fetches the rider's real name from the profile endpoint and caches it
@@ -193,12 +155,5 @@ class DashboardBloc extends Bloc<DashboardEvent, DashboardState> {
   String _initialsOf(String name) {
     final words = name.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty);
     return words.take(2).map((w) => w[0].toUpperCase()).join();
-  }
-
-  @override
-  Future<void> close() {
-    _positionSubscription?.cancel();
-    _locationBroadcastingService.stopBroadcasting();
-    return super.close();
   }
 }

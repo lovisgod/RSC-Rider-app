@@ -5,7 +5,6 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:rsc_rider/core/router/app_router.dart';
 import 'package:rsc_rider/core/router/route_names.dart';
-import 'package:rsc_rider/core/services/location_broadcasting_service.dart';
 import 'package:rsc_rider/features/delivery/domain/entities/assigned_order_entity.dart';
 import 'package:rsc_rider/features/delivery/domain/usecases/get_assigned_orders_usecase.dart';
 import 'package:rsc_rider/features/delivery/domain/usecases/get_dispatch_detail_usecase.dart';
@@ -17,13 +16,11 @@ class ActiveOrdersCubit extends Cubit<ActiveOrdersState> {
     this._getAssignedOrders,
     this._rejectOrder,
     this._getDispatchDetail,
-    this._locationBroadcastingService,
   ) : super(const ActiveOrdersState());
 
   final GetAssignedOrdersUsecase _getAssignedOrders;
   final RejectOrderUsecase _rejectOrder;
   final GetDispatchDetailUsecase _getDispatchDetail;
-  final LocationBroadcastingService _locationBroadcastingService;
 
   bool _hasLoadedOnce = false;
 
@@ -86,7 +83,6 @@ class ActiveOrdersCubit extends Cubit<ActiveOrdersState> {
         clearStartingOrderId: true,
       ),
     );
-    _locationBroadcastingService.updateMasterOrderId(resolvedOrder.orderId);
 
     unawaited(
       AppRouter.rootNavigatorKey.currentContext
@@ -143,16 +139,13 @@ class ActiveOrdersCubit extends Cubit<ActiveOrdersState> {
 
   void clearActiveDelivery() {
     emit(state.copyWith(clearActiveDeliveryOrder: true));
-    _locationBroadcastingService.updateMasterOrderId(null);
   }
 
   // Called on logout. This cubit is a GetIt singleton that outlives any one
   // rider's session — without this, the next rider to log in on the same app
-  // process would inherit the previous rider's stale orders/active delivery,
-  // which then leaks the wrong masterOrderId into location broadcasts.
+  // process would inherit the previous rider's stale orders/active delivery.
   void reset() {
     _hasLoadedOnce = false;
-    _locationBroadcastingService.updateMasterOrderId(null);
     emit(const ActiveOrdersState());
   }
 }

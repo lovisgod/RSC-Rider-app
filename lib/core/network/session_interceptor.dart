@@ -7,7 +7,6 @@ import 'package:rsc_rider/core/constants/app_colors.dart';
 import 'package:rsc_rider/core/constants/app_strings.dart';
 import 'package:rsc_rider/core/router/route_guards.dart';
 import 'package:rsc_rider/core/router/route_names.dart';
-import 'package:rsc_rider/core/services/location_broadcasting_service.dart';
 import 'package:rsc_rider/core/services/socket_service.dart';
 import 'package:rsc_rider/core/storage/local_storage.dart';
 import 'package:rsc_rider/features/delivery/presentation/cubit/active_orders_cubit.dart';
@@ -76,14 +75,6 @@ class SessionInterceptor extends Interceptor {
         );
         _isHandlingExpiry = false;
         return;
-      }
-
-      // Stop the location timer first — never keep broadcasting against a
-      // dead session.
-      try {
-        GetIt.instance<LocationBroadcastingService>().stopBroadcasting();
-      } catch (e) {
-        debugPrint('[DineOut NG Rider] Could not stop broadcasting: $e');
       }
 
       try {

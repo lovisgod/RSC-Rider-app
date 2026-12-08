@@ -10,7 +10,6 @@ import 'package:rsc_rider/core/constants/app_spacing.dart';
 import 'package:rsc_rider/core/constants/app_strings.dart';
 import 'package:rsc_rider/core/constants/app_text_styles.dart';
 import 'package:rsc_rider/core/router/route_names.dart';
-import 'package:rsc_rider/core/services/location_service.dart';
 import 'package:rsc_rider/core/services/socket_service.dart';
 import 'package:rsc_rider/core/utils/map_style.dart';
 import 'package:rsc_rider/core/widgets/app_loader.dart';
@@ -36,8 +35,8 @@ class DashboardScreen extends StatelessWidget {
   Widget build(BuildContext context) => MultiBlocProvider(
         providers: [
           BlocProvider(
-            create: (_) => GetIt.instance<DashboardBloc>()
-              ..add(const DashboardStarted()),
+            create: (_) =>
+                GetIt.instance<DashboardBloc>()..add(const DashboardStarted()),
           ),
           BlocProvider(create: (_) => GetIt.instance<AuthBloc>()),
           // .value, not create: — ActiveOrdersCubit is a GetIt singleton that
@@ -83,98 +82,57 @@ class _DashboardViewState extends State<_DashboardView> {
 
   void _onMapCreated(GoogleMapController controller) {
     _mapController = controller;
-    _moveToRiderLocation();
-  }
-
-  void _moveToRiderLocation() {
-    final state = context.read<DashboardBloc>().state;
-    if (state is DashboardLoaded &&
-        state.riderLatitude != null &&
-        state.riderLongitude != null) {
-      _mapController?.animateCamera(
-        CameraUpdate.newLatLng(
-          LatLng(state.riderLatitude!, state.riderLongitude!),
-        ),
-      );
-    }
-  }
-
-  void _centerOnRider(DashboardLoaded state) {
-    _mapController?.animateCamera(
-      CameraUpdate.newLatLngZoom(
-        LatLng(state.riderLatitude!, state.riderLongitude!),
-        14.5,
-      ),
-    );
   }
 
   @override
   Widget build(BuildContext context) {
     return BlocListener<DashboardBloc, DashboardState>(
+      // One-shot availability failure → snackbar (the toggle has already
+      // been reverted by the bloc when this fires).
       listenWhen: (previous, current) =>
           current is DashboardLoaded &&
-          current.riderLatitude != null &&
-          current.riderLongitude != null &&
+          current.availabilityError != null &&
           (previous is! DashboardLoaded ||
-              previous.riderLatitude != current.riderLatitude ||
-              previous.riderLongitude != current.riderLongitude),
-      listener: (context, state) {
-        final loaded = state as DashboardLoaded;
-        _mapController?.animateCamera(
-          CameraUpdate.newLatLng(
-            LatLng(loaded.riderLatitude!, loaded.riderLongitude!),
-          ),
-        );
-      },
-      child: BlocListener<DashboardBloc, DashboardState>(
-        // One-shot availability failure → snackbar (the toggle has already
-        // been reverted by the bloc when this fires).
-        listenWhen: (previous, current) =>
-            current is DashboardLoaded &&
-            current.availabilityError != null &&
-            (previous is! DashboardLoaded ||
-                previous.availabilityError != current.availabilityError),
-        listener: (context, state) => AppSnackbar.showError(
-          context,
-          (state as DashboardLoaded).availabilityError!,
-        ),
-        child: BlocListener<AuthBloc, AuthState>(
-          listener: (context, state) {
-            if (state is AuthUnauthenticated) context.go(RouteNames.login);
-          },
-          child: Scaffold(
-            body: Stack(
-              children: [
-                BlocBuilder<DashboardBloc, DashboardState>(
-                  builder: (context, state) {
-                    return switch (state) {
-                      DashboardInitial() ||
-                      DashboardLoading() =>
-                        const AppLoader(),
-                      DashboardError(:final message) => ErrorView(
-                          message: message,
-                          onRetry: () => context
-                              .read<DashboardBloc>()
-                              .add(const DashboardStarted()),
-                        ),
-                      DashboardLoaded() => _MapDashboard(
-                          state: state,
-                          onMapCreated: _onMapCreated,
-                          onCenterOnRider: _centerOnRider,
-                        ),
-                    };
-                  },
-                ),
-                BlocBuilder<AuthBloc, AuthState>(
-                  builder: (context, state) => state is AuthLoading
-                      ? const ColoredBox(
-                          color: Color(0x33000000),
-                          child: Center(child: AppLoader()),
-                        )
-                      : const SizedBox.shrink(),
-                ),
-              ],
-            ),
+              previous.availabilityError != current.availabilityError),
+      listener: (context, state) => AppSnackbar.showError(
+        context,
+        (state as DashboardLoaded).availabilityError!,
+      ),
+      child: BlocListener<AuthBloc, AuthState>(
+        listener: (context, state) {
+          if (state is AuthUnauthenticated) context.go(RouteNames.login);
+        },
+        child: Scaffold(
+          body: Stack(
+            children: [
+              BlocBuilder<DashboardBloc, DashboardState>(
+                builder: (context, state) {
+                  return switch (state) {
+                    DashboardInitial() ||
+                    DashboardLoading() =>
+                      const AppLoader(),
+                    DashboardError(:final message) => ErrorView(
+                        message: message,
+                        onRetry: () => context.read<DashboardBloc>().add(
+                              const DashboardStarted(),
+                            ),
+                      ),
+                    DashboardLoaded() => _MapDashboard(
+                        state: state,
+                        onMapCreated: _onMapCreated,
+                      ),
+                  };
+                },
+              ),
+              BlocBuilder<AuthBloc, AuthState>(
+                builder: (context, state) => state is AuthLoading
+                    ? const ColoredBox(
+                        color: Color(0x33000000),
+                        child: Center(child: AppLoader()),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ],
           ),
         ),
       ),
@@ -183,15 +141,10 @@ class _DashboardViewState extends State<_DashboardView> {
 }
 
 class _MapDashboard extends StatelessWidget {
-  const _MapDashboard({
-    required this.state,
-    required this.onMapCreated,
-    required this.onCenterOnRider,
-  });
+  const _MapDashboard({required this.state, required this.onMapCreated});
 
   final DashboardLoaded state;
   final void Function(GoogleMapController) onMapCreated;
-  final void Function(DashboardLoaded) onCenterOnRider;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -199,7 +152,8 @@ class _MapDashboard extends StatelessWidget {
           Expanded(
             child: RefreshIndicator(
               onRefresh: () async {
-                unawaited(context.read<ActiveOrdersCubit>().loadAssignedOrders());
+                unawaited(
+                    context.read<ActiveOrdersCubit>().loadAssignedOrders());
               },
               color: AppColors.primary,
               child: Stack(
@@ -207,23 +161,6 @@ class _MapDashboard extends StatelessWidget {
                   _MapLayer(state: state, onMapCreated: onMapCreated),
                   if (!state.isOnline) const _OfflineOverlay(),
                   _TopBar(state: state),
-                  Positioned(
-                    right: AppSpacing.md,
-                    bottom: AppSpacing.md,
-                    child: FloatingActionButton.small(
-                      heroTag: 'center_on_me',
-                      backgroundColor: AppColors.navy,
-                      tooltip: AppStrings.centerOnMe,
-                      onPressed: state.riderLatitude != null &&
-                              state.riderLongitude != null
-                          ? () => onCenterOnRider(state)
-                          : null,
-                      child: const Icon(
-                        Icons.my_location_rounded,
-                        color: AppColors.textOnDark,
-                      ),
-                    ),
-                  ),
                 ],
               ),
             ),
@@ -274,20 +211,19 @@ class _MapLayerState extends State<_MapLayer> {
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
-    final center = state.riderLatitude != null && state.riderLongitude != null
-        ? LatLng(state.riderLatitude!, state.riderLongitude!)
-        : _defaultCenter;
-
     // Non-interactive while offline — the grey _OfflineOverlay sits on top.
     return AbsorbPointer(
       absorbing: !state.isOnline,
       child: GoogleMap(
         mapType: MapType.normal,
         style: _mapStyle,
-        initialCameraPosition: CameraPosition(target: center, zoom: 14.5),
-        // The native "my location" dot already shows the rider smoothly and
-        // rotates with device heading — a second custom pin at the same spot
-        // would just duplicate it.
+        initialCameraPosition: const CameraPosition(
+          target: _defaultCenter,
+          zoom: 14.5,
+        ),
+        // The rider's position comes from the IoT tracker, which only
+        // reports during an active delivery — the phone's location is never
+        // read, so there is no "my location" dot here.
         myLocationEnabled: false,
         myLocationButtonEnabled: false,
         zoomControlsEnabled: false,
@@ -381,12 +317,6 @@ class _TopBar extends StatelessWidget {
                         ),
                         const SizedBox(height: AppSpacing.xs),
                         const _SocketStatusIndicator(),
-                        if (state.isOnline) ...[
-                          const SizedBox(height: AppSpacing.xs),
-                          _BroadcastIndicator(
-                            hasLocationError: state.locationError != null,
-                          ),
-                        ],
                       ],
                     ),
                   ),
@@ -443,59 +373,6 @@ class _SocketStatusIndicator extends StatelessWidget {
       );
 }
 
-class _BroadcastIndicator extends StatelessWidget {
-  const _BroadcastIndicator({required this.hasLocationError});
-
-  final bool hasLocationError;
-
-  @override
-  Widget build(BuildContext context) {
-    if (hasLocationError) {
-      return GestureDetector(
-        onTap: () => GetIt.instance<LocationService>().openAppSettings(),
-        child: Text(
-          AppStrings.locationAccessNeeded,
-          style: AppTextStyles.labelSmall.copyWith(color: AppColors.warning),
-        ),
-      );
-    }
-    return _PulsingText(
-      text: AppStrings.broadcastingLocation,
-      style: AppTextStyles.labelSmall.copyWith(color: AppColors.onlineGreen),
-    );
-  }
-}
-
-class _PulsingText extends StatefulWidget {
-  const _PulsingText({required this.text, required this.style});
-
-  final String text;
-  final TextStyle style;
-
-  @override
-  State<_PulsingText> createState() => _PulsingTextState();
-}
-
-class _PulsingTextState extends State<_PulsingText>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 900),
-  )..repeat(reverse: true);
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => FadeTransition(
-        opacity: Tween(begin: 0.35, end: 1.0).animate(_controller),
-        child: Text(widget.text, style: widget.style),
-      );
-}
-
 class _OfflineOverlay extends StatelessWidget {
   const _OfflineOverlay();
 
@@ -521,9 +398,8 @@ class _OfflineOverlay extends StatelessWidget {
                   const SizedBox(height: AppSpacing.xs),
                   Text(
                     AppStrings.toggleToGoOnline,
-                    style: AppTextStyles.bodySmall.copyWith(
-                      color: Colors.white,
-                    ),
+                    style:
+                        AppTextStyles.bodySmall.copyWith(color: Colors.white),
                   ),
                 ],
               ),
@@ -592,8 +468,7 @@ class _BottomPanel extends StatelessWidget {
                     isToggling: state.isTogglingAvailability,
                     onTap: () => context.read<DashboardBloc>().add(
                           DashboardAvailabilityToggled(
-                            isOnline: !state.isOnline,
-                          ),
+                              isOnline: !state.isOnline),
                         ),
                   ),
                 ],
@@ -621,7 +496,9 @@ class _BottomPanel extends StatelessWidget {
                           ),
                           _RefreshButton(
                             onPressed: () => unawaited(
-                              context.read<ActiveOrdersCubit>().loadAssignedOrders(),
+                              context
+                                  .read<ActiveOrdersCubit>()
+                                  .loadAssignedOrders(),
                             ),
                           ),
                         ],
@@ -629,7 +506,8 @@ class _BottomPanel extends StatelessWidget {
                     );
                   }
 
-                  if (activeOrdersState.isLoading && activeOrdersState.orders.isEmpty) {
+                  if (activeOrdersState.isLoading &&
+                      activeOrdersState.orders.isEmpty) {
                     return Padding(
                       padding: const EdgeInsets.only(bottom: AppSpacing.sm),
                       child: Row(
@@ -663,7 +541,9 @@ class _BottomPanel extends StatelessWidget {
                             ),
                             decoration: BoxDecoration(
                               color: AppColors.primary,
-                              borderRadius: BorderRadius.circular(AppSpacing.radiusFull),
+                              borderRadius: BorderRadius.circular(
+                                AppSpacing.radiusFull,
+                              ),
                             ),
                             child: Text(
                               '🛵 ${activeOrdersState.orders.length} ${AppStrings.assignedOrders}',
@@ -676,7 +556,9 @@ class _BottomPanel extends StatelessWidget {
                           const Spacer(),
                           _RefreshButton(
                             onPressed: () => unawaited(
-                              context.read<ActiveOrdersCubit>().loadAssignedOrders(),
+                              context
+                                  .read<ActiveOrdersCubit>()
+                                  .loadAssignedOrders(),
                             ),
                           ),
                         ],

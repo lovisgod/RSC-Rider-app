@@ -7,7 +7,6 @@ import 'package:get_it/get_it.dart';
 import 'package:rsc_rider/core/constants/app_strings.dart';
 import 'package:rsc_rider/core/network/api_response.dart';
 import 'package:rsc_rider/core/router/route_guards.dart';
-import 'package:rsc_rider/core/services/location_broadcasting_service.dart';
 import 'package:rsc_rider/core/services/notification_service.dart';
 import 'package:rsc_rider/core/services/socket_event_handler.dart';
 import 'package:rsc_rider/core/services/socket_service.dart';
@@ -145,13 +144,9 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     Emitter<AuthState> emit,
   ) async {
     emit(const AuthLoading());
-    // Stop broadcasting before the API call clears the session — never leave
-    // the timer running against a logged-out session.
-    GetIt.instance<LocationBroadcastingService>().stopBroadcasting();
-    // ActiveOrdersCubit is also a singleton — reset it so the next rider to
+    // ActiveOrdersCubit is a singleton — reset it so the next rider to
     // log in on this app process doesn't inherit stale orders/active
-    // delivery (which would leak this rider's masterOrderId into their
-    // location broadcasts).
+    // delivery.
     GetIt.instance<ActiveOrdersCubit>().reset();
     // Read the rider id before the logout call clears secure storage — it's
     // needed to unsubscribe from the rider's socket room below.

@@ -5,7 +5,6 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:rsc_rider/core/config/app_config.dart';
 import 'package:rsc_rider/core/router/app_router.dart';
-import 'package:rsc_rider/core/services/background_location_service.dart';
 import 'package:rsc_rider/core/services/notification_service.dart';
 import 'package:rsc_rider/core/services/socket_event_handler.dart';
 import 'package:rsc_rider/core/services/socket_service.dart';
@@ -54,7 +53,6 @@ void main() async {
     storage: FileStorage('${appDocDir.path}/.cookies/'),
   );
 
-  await BackgroundLocationService.initialize();
   await setupDependencies(
     appConfig,
     cookieJar: cookieJar,

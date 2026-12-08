@@ -22,10 +22,6 @@ final class DashboardLoaded extends DashboardState {
     required this.riderInitials,
     this.isOnline = false,
     this.nearbyKitchens = const [],
-    this.riderLatitude,
-    this.riderLongitude,
-    this.isLoadingLocation = false,
-    this.locationError,
     this.isTogglingAvailability = false,
     this.availabilityError,
   });
@@ -34,10 +30,6 @@ final class DashboardLoaded extends DashboardState {
   final String riderInitials;
   final bool isOnline;
   final List<MockKitchen> nearbyKitchens;
-  final double? riderLatitude;
-  final double? riderLongitude;
-  final bool isLoadingLocation;
-  final String? locationError;
   // True while the availability PATCH is in flight — blocks double taps.
   final bool isTogglingAvailability;
   // One-shot: set when the availability call fails (after the optimistic
@@ -49,11 +41,6 @@ final class DashboardLoaded extends DashboardState {
     String? riderInitials,
     bool? isOnline,
     List<MockKitchen>? nearbyKitchens,
-    double? riderLatitude,
-    double? riderLongitude,
-    bool? isLoadingLocation,
-    String? locationError,
-    bool clearLocationError = false,
     bool? isTogglingAvailability,
     String? availabilityError,
     bool clearAvailabilityError = false,
@@ -63,11 +50,6 @@ final class DashboardLoaded extends DashboardState {
         riderInitials: riderInitials ?? this.riderInitials,
         isOnline: isOnline ?? this.isOnline,
         nearbyKitchens: nearbyKitchens ?? this.nearbyKitchens,
-        riderLatitude: riderLatitude ?? this.riderLatitude,
-        riderLongitude: riderLongitude ?? this.riderLongitude,
-        isLoadingLocation: isLoadingLocation ?? this.isLoadingLocation,
-        locationError:
-            clearLocationError ? null : (locationError ?? this.locationError),
         isTogglingAvailability:
             isTogglingAvailability ?? this.isTogglingAvailability,
         availabilityError: clearAvailabilityError
@@ -81,10 +63,6 @@ final class DashboardLoaded extends DashboardState {
         riderInitials,
         isOnline,
         nearbyKitchens,
-        riderLatitude,
-        riderLongitude,
-        isLoadingLocation,
-        locationError,
         isTogglingAvailability,
         availabilityError,
       ];

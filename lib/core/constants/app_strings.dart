@@ -58,10 +58,7 @@ abstract final class AppStrings {
   static const String viewIncomingOrders = 'View Incoming Orders →';
   static const String youAreOfflineMap = 'You are offline';
   static const String toggleToGoOnline = 'Toggle availability to go online';
-  static const String centerOnMe = 'Center on me';
   static const String goodMorning = 'Good morning';
-  static const String broadcastingLocation = '● Broadcasting location';
-  static const String locationAccessNeeded = '⚠ Location access needed';
   static const String goodAfternoon = 'Good afternoon';
   static const String goodEvening = 'Good evening';
   static const String live = 'Live';
@@ -101,8 +98,12 @@ abstract final class AppStrings {
   static const String orderCancelledAlert =
       '⚠️ This order has been cancelled';
   static const String routeMayBeOutdated = 'Route may be outdated — reconnecting…';
-  static const String trackingViaDevice = 'Tracking via device';
-  static const String trackingViaPhoneGps = 'Tracking via phone GPS';
+  static const String trackerLive = 'Live tracker';
+  static const String trackerWaiting = 'Waiting for tracker signal…';
+  static const String trackerLost = 'Tracker signal lost';
+  static const String trackerReconnecting = '· reconnecting…';
+  static const String trackerStartsWhenOutForDelivery =
+      'Live tracking starts once out for delivery';
 
   // Assigned orders
   static const String assignedOrders = 'assigned order(s)';
