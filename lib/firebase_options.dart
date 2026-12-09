@@ -1,5 +1,5 @@
 // Generated values match android/app/google-services.json (rider app entry,
-// package com.rsc.rsc_rider). Regenerate with `flutterfire configure` if the
+// package ng.dineout.rider). Regenerate with `flutterfire configure` if the
 // Firebase project changes.
 import 'package:firebase_core/firebase_core.dart' show FirebaseOptions;
 import 'package:flutter/foundation.dart'
@@ -19,7 +19,7 @@ class DefaultFirebaseOptions {
 
   static const FirebaseOptions android = FirebaseOptions(
     apiKey: 'AIzaSyCJwN3pGhzYABadcPuJdVi0ZgalCX1NyMk',
-    appId: '1:254265809328:android:1dc8032e858d06d2d29e75',
+    appId: '1:254265809328:android:aedbda7416e213d8d29e75',
     messagingSenderId: '254265809328',
     projectId: 'rsc-project-500321',
     storageBucket: 'rsc-project-500321.firebasestorage.app',

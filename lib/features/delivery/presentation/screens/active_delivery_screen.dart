@@ -91,9 +91,6 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
   final TrackerSignalMonitor _signalMonitor = TrackerSignalMonitor();
   TrackerSignal _trackerSignal = TrackerSignal.waiting;
   RiderLocationFixEntity? _latestDeviceFix;
-  // Surfaced next to _TrackerSignalBadge so a dropped connection to the
-  // IoT tracker's SSE feed is visible on-screen, not just in the console.
-  bool _streamReconnecting = false;
 
   String get _orderRoom => 'order:${widget.order.orderId}';
 
@@ -208,9 +205,6 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
     );
     _deviceLocationSubscription = _streamRiderLocation(
       widget.order.orderId,
-      onConnectionStatusChanged: (isReconnecting) {
-        if (mounted) setState(() => _streamReconnecting = isReconnecting);
-      },
     ).listen(_applyDeviceFix);
   }
 
@@ -223,7 +217,6 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
     _signalMonitor.reset();
     if (mounted) {
       setState(() {
-        _streamReconnecting = false;
         _trackerSignal = TrackerSignal.waiting;
       });
     }
@@ -420,7 +413,6 @@ class _ActiveDeliveryViewState extends State<_ActiveDeliveryView>
                 onCenter: _centerOnRider,
                 isOutForDelivery: _isOutForDelivery,
                 trackerSignal: _trackerSignal,
-                streamReconnecting: _streamReconnecting,
               ),
               _BottomDeliveryPanel(
                 order: _order,
@@ -529,7 +521,6 @@ class _TopOverlayBar extends StatelessWidget {
     required this.onCenter,
     required this.isOutForDelivery,
     required this.trackerSignal,
-    required this.streamReconnecting,
   });
 
   final AssignedOrderEntity order;
@@ -537,10 +528,6 @@ class _TopOverlayBar extends StatelessWidget {
   final VoidCallback onCenter;
   final bool isOutForDelivery;
   final TrackerSignal trackerSignal;
-  // True while the SSE connection to the IoT tracker is mid-reconnect —
-  // surfaced here so a dropped connection is visible on-screen, not just in
-  // the debug console.
-  final bool streamReconnecting;
 
   @override
   Widget build(BuildContext context) => Positioned(
@@ -588,7 +575,6 @@ class _TopOverlayBar extends StatelessWidget {
                         _TrackerSignalBadge(
                           isOutForDelivery: isOutForDelivery,
                           signal: trackerSignal,
-                          streamReconnecting: streamReconnecting,
                         ),
                       ],
                     ),
@@ -609,12 +595,10 @@ class _TrackerSignalBadge extends StatelessWidget {
   const _TrackerSignalBadge({
     required this.isOutForDelivery,
     required this.signal,
-    required this.streamReconnecting,
   });
 
   final bool isOutForDelivery;
   final TrackerSignal signal;
-  final bool streamReconnecting;
 
   @override
   Widget build(BuildContext context) {
@@ -638,13 +622,6 @@ class _TrackerSignalBadge extends StatelessWidget {
         ),
         const SizedBox(width: AppSpacing.xs),
         Text(label, style: AppTextStyles.labelSmall.copyWith(color: color)),
-        if (isOutForDelivery && streamReconnecting) ...[
-          const SizedBox(width: AppSpacing.xs),
-          Text(
-            AppStrings.trackerReconnecting,
-            style: AppTextStyles.labelSmall.copyWith(color: AppColors.warning),
-          ),
-        ],
       ],
     );
   }

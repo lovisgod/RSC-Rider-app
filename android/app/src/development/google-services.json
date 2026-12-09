@@ -45,9 +45,28 @@
     },
     {
       "client_info": {
-        "mobilesdk_app_id": "1:254265809328:android:1dc8032e858d06d2d29e75",
+        "mobilesdk_app_id": "1:254265809328:android:f11e4bbf0c5f98cdd29e75",
         "android_client_info": {
-          "package_name": "com.rsc.rsc_rider.dev"
+          "package_name": "ng.dineout.customer"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCJwN3pGhzYABadcPuJdVi0ZgalCX1NyMk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:254265809328:android:aedbda7416e213d8d29e75",
+        "android_client_info": {
+          "package_name": "ng.dineout.rider"
         }
       },
       "oauth_client": [],
