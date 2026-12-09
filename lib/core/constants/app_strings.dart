@@ -62,7 +62,6 @@ abstract final class AppStrings {
   static const String goodAfternoon = 'Good afternoon';
   static const String goodEvening = 'Good evening';
   static const String live = 'Live';
-  static const String reconnecting = 'Reconnecting...';
 
   // Dispatch
   static const String newDelivery = 'New Delivery Request';
@@ -97,11 +96,10 @@ abstract final class AppStrings {
       'Order not found. Please check the order ID.';
   static const String orderCancelledAlert =
       '⚠️ This order has been cancelled';
-  static const String routeMayBeOutdated = 'Route may be outdated — reconnecting…';
+  static const String routeMayBeOutdated = 'Route may be outdated';
   static const String trackerLive = 'Live tracker';
   static const String trackerWaiting = 'Waiting for tracker signal…';
   static const String trackerLost = 'Tracker signal lost';
-  static const String trackerReconnecting = '· reconnecting…';
   static const String trackerStartsWhenOutForDelivery =
       'Live tracking starts once out for delivery';
 

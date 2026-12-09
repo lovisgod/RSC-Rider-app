@@ -10,7 +10,6 @@ import 'package:rsc_rider/core/constants/app_spacing.dart';
 import 'package:rsc_rider/core/constants/app_strings.dart';
 import 'package:rsc_rider/core/constants/app_text_styles.dart';
 import 'package:rsc_rider/core/router/route_names.dart';
-import 'package:rsc_rider/core/services/socket_service.dart';
 import 'package:rsc_rider/core/utils/map_style.dart';
 import 'package:rsc_rider/core/widgets/app_loader.dart';
 import 'package:rsc_rider/core/widgets/app_snackbar.dart';
@@ -315,8 +314,6 @@ class _TopBar extends StatelessWidget {
                                 : AppColors.offlineRed,
                           ),
                         ),
-                        const SizedBox(height: AppSpacing.xs),
-                        const _SocketStatusIndicator(),
                       ],
                     ),
                   ),
@@ -340,35 +337,6 @@ class _TopBar extends StatelessWidget {
               ),
             ),
           ),
-        ),
-      );
-}
-
-class _SocketStatusIndicator extends StatelessWidget {
-  const _SocketStatusIndicator();
-
-  @override
-  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
-        valueListenable: GetIt.instance<SocketService>().connectionStatus,
-        builder: (context, connected, _) => Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 6,
-              height: 6,
-              decoration: BoxDecoration(
-                color: connected ? AppColors.success : AppColors.neutralGray,
-                shape: BoxShape.circle,
-              ),
-            ),
-            const SizedBox(width: AppSpacing.xs),
-            Text(
-              connected ? AppStrings.live : AppStrings.reconnecting,
-              style: AppTextStyles.labelSmall.copyWith(
-                color: connected ? AppColors.success : AppColors.neutralGray,
-              ),
-            ),
-          ],
         ),
       );
 }

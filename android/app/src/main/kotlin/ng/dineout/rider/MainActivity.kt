@@ -1,4 +1,4 @@
-package com.rsc.rsc_rider
+package ng.dineout.rider
 
 import io.flutter.embedding.android.FlutterActivity
 
